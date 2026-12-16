@@ -218,12 +218,26 @@ counts.
 ## Run it
 
 ```bash
-python3 proxy.py
+python3 proxy.py                        # run the proxy
 python3 proxy.py --config /path/to/config.json
 OLLAMA_FRONT_CONFIG=/path/to/config.json python3 proxy.py
+
+python3 tray.py                         # tray UI client; connects to an already-running proxy
+python3 tray.py --config /path/to/config.json
 ```
 
-Or install as a service (auto-detects Linux + systemd vs. macOS + launchd):
+The tray shows a small menu with live request/queue counters and an "Open status
+page" action. It requires `pystray` and `Pillow` (`pip install pystray pillow`).
+On Linux, a StatusNotifier/AppIndicator backend is also needed (common on
+Pop!_OS/COSMIC; e.g. `python3-gi` + `libayatana-appindicator`).
+
+`tray.py` does not start the proxy. It polls the configured status endpoint
+(`GET <status_path>?format=json`, admin-auth) and opens the status page in the
+browser. If the proxy does not return JSON status, the tray exits with a clear
+error message. For status polling it reads an admin key from `api_keys.json` in
+the same checkout; the browser link still uses the normal admin-auth prompt.
+
+Or install the proxy as a service (auto-detects Linux + systemd vs. macOS + launchd):
 
 ```bash
 ./install.sh                    # system unit on Linux (sudo), agent on macOS
@@ -233,10 +247,20 @@ Or install as a service (auto-detects Linux + systemd vs. macOS + launchd):
 ./install.sh --uninstall        # remove the service
 ```
 
+To add the tray to a desktop login session (connects to the running proxy service):
+
+```bash
+./install-tray.sh               # install per-user autostart (Linux XDG / macOS LaunchAgent)
+./install-tray.sh --dry-run     # show what would be installed, change nothing
+./install-tray.sh --status      # show autostart entry state
+./install-tray.sh --uninstall   # remove autostart entry
+```
+
 `install.sh` renders the unit/plist from the current checkout path, user, and
 `python3`, checks for `config.json` / `api_keys.json`, and verifies the proxy
-answers on its listen port. On unsupported systems it warns and shows how to run
-`proxy.py` manually.
+answers on its listen port. It installs the proxy headless (no tray).
+`install-tray.sh` installs only a per-user tray client that starts on graphical
+login and talks to the already-running proxy.
 
 ### Configuration
 

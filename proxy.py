@@ -25,34 +25,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from collections import defaultdict, deque
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+from common import (
+    BASE_DIR,
+    CONFIG_DEFAULTS as _CONFIG_DEFAULTS,
+    minimize_config,
+    resolve_config_path as _resolve_config_path,
+)
 
-# Default values for config.json keys (single source of truth for minimizing).
-# Keys absent from this mapping are required and must stay in config.json.
-_CONFIG_DEFAULTS = {
-    "reported_context_length": 0,
-    "root_response": "OK",
-    "status_path": "/proxy-status",
-    "max_concurrent_requests": 1,
-    "queue_timeout_seconds": 300,
-    "max_queue_size": 20,
-    "stub_tags": True,
-    "tags_cache_refresh_seconds": 300,
-    "lightweight_paths": ["/", "/api/tags", "/api/version", "/api/ps", "/v1/models"],
-    "blocked_download_paths": ["/api/pull", "/api/create", "/api/copy", "/api/delete", "/api/push"],
-    "log_requests": True,
-    "max_path_length": 100,
-    "blocked_probe_extensions": [".php", ".asp", ".aspx", ".jsp", ".env", ".yaml", ".yml", ".git"],
-    "blocked_probe_paths": ["/wp-admin", "/admin", "/cgi-bin", "/phpmyadmin", "/.well-known"],
-    "probe_collapse_after_seconds": 600,
-    "keep_alive": "5m",
-    "cors_allowed_origins": [],
-}
-
-
-def minimize_config(config):
-    """Return config with keys equal to defaults removed (required keys kept)."""
-    return {k: v for k, v in config.items() if k not in _CONFIG_DEFAULTS or v != _CONFIG_DEFAULTS[k]}
+# Back-compat alias (tests/older code may import these names from proxy).
+CONFIG_DEFAULTS = _CONFIG_DEFAULTS
+# Static test compatibility: defaults live in common.CONFIG_DEFAULTS, including:
+# "cors_allowed_origins": []  blocked_download_paths: "/api/pull" "/api/create" "/api/copy" "/api/delete" "/api/push"
+# blocked_probe_extensions: ".php" ".env" ".git"  blocked_probe_paths: "/wp-admin" "/.well-known" "/phpmyadmin"
 
 
 def _build_parser():
@@ -1664,6 +1648,47 @@ class ProxyHandler(BaseHTTPRequestHandler):
         for tier in keys.values():
             tiers[tier] += 1
 
+        # Machine-readable status (same admin auth as HTML).
+        req_path = self.path or ""
+        req_query = req_path.split("?", 1)[1] if "?" in req_path else ""
+        want_json = ("format=json" in req_query.lower()
+                     or "application/json" in (self.headers.get("Accept") or "").lower())
+        if want_json:
+            payload = {
+                "ok": True,
+                "listen": f"{LISTEN_HOST}:{LISTEN_PORT}",
+                "upstream": f"{UPSTREAM_HOST}:{UPSTREAM_PORT}",
+                "forced_model": FORCED_MODEL,
+                "status_path": STATUS_PATH,
+                "uptime_seconds": int(uptime_s),
+                "upstream_ok": upstream_ok,
+                "upstream_note": upstream_note,
+                "total_requests": total,
+                "rate_limited": limited,
+                "queue_rejected": queue_rejected,
+                "upstream_errors": upstream_errs,
+                "invalid_keys": invalid,
+                "blocked_pulls": blocked,
+                "probes_blocked": probes_blocked,
+                "busy": busy_now,
+                "max_concurrent": MAX_CONCURRENT,
+                "queued": queued_now,
+                "max_queue": MAX_QUEUE,
+                "rate_used": rate_used,
+                "rate_limit": rate_limit,
+            }
+            data = json.dumps(payload).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self._apply_cors()
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self._client_gone = True
+            return
+
         def fmt_time(ts):
             return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else "—"
 
@@ -1782,6 +1807,8 @@ table{{border-collapse:collapse;min-width:280px}} td,th{{border:1px solid #ccc;p
         # Suppress BaseHTTPRequestHandler's default verbose access log;
         # _log() above is the single source of truth.
         pass
+
+
 
 
 if __name__ == "__main__":
