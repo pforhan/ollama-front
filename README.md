@@ -227,9 +227,21 @@ python3 tray.py --config /path/to/config.json
 ```
 
 The tray shows a small menu with live request/queue counters and an "Open status
-page" action. It requires `pystray` and `Pillow` (`pip install pystray pillow`).
-On Linux, a StatusNotifier/AppIndicator backend is also needed (common on
-Pop!_OS/COSMIC; e.g. `python3-gi` + `libayatana-appindicator`).
+page" action.
+
+Recommended setup (local venv, default):
+
+```bash
+# Linux (Pop!_OS/COSMIC): install system tray backend packages first
+sudo apt install python3-gi gir1.2-ayatanaappindicator3-0.1 libayatana-appindicator3-1
+
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+python -m pip install pystray pillow
+python tray.py
+```
+
+On macOS, the same venv/pip steps apply (no extra AppIndicator backend needed).
 
 `tray.py` does not start the proxy. It polls the configured status endpoint
 (`GET <status_path>?format=json`, admin-auth) and opens the status page in the
@@ -260,7 +272,8 @@ To add the tray to a desktop login session (connects to the running proxy servic
 `python3`, checks for `config.json` / `api_keys.json`, and verifies the proxy
 answers on its listen port. It installs the proxy headless (no tray).
 `install-tray.sh` installs only a per-user tray client that starts on graphical
-login and talks to the already-running proxy.
+login and talks to the already-running proxy. It uses `.venv/bin/python`
+automatically when present (even if not activated).
 
 ### Configuration
 

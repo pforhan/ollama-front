@@ -57,6 +57,14 @@ Options:
   --status      Show whether the autostart entry is installed.
   --help,-h     Show this help.
 
+Python/venv:
+  If .venv/bin/python exists next to this script, it is used automatically
+  (even if not activated). Otherwise the active/PATH python3 is used.
+  Recommended setup (Pop!_OS/COSMIC):
+    python3 -m venv --system-site-packages .venv
+    source .venv/bin/activate
+    python -m pip install pystray pillow
+
 Linux: writes an XDG autostart .desktop entry (works on Pop!_OS COSMIC/GNOME/KDE).
 macOS: writes a per-user LaunchAgent (runs in the GUI login session).
 EOF
@@ -78,10 +86,22 @@ parse_args() {
 }
 
 resolve_python() {
+  # Prefer a local venv (common default) even if not activated.
+  local venv_py
+  for venv_py in "${SCRIPT_DIR}/.venv/bin/python" "${SCRIPT_DIR}/.venv/bin/python3"; do
+    if [[ -x "$venv_py" ]]; then
+      echo "$venv_py"
+      return 0
+    fi
+  done
+  # Then an activated virtualenv / PATH python.
   if have_cmd python3; then
     command -v python3
   else
-    die "python3 not found in PATH — install Python 3 and re-run."
+    die "python3 not found. Create a venv first:
+  python3 -m venv --system-site-packages .venv
+  source .venv/bin/activate
+  python -m pip install pystray pillow"
   fi
 }
 
@@ -132,6 +152,7 @@ install_linux() {
   local py dest
   py="$(resolve_python)"
   dest="$(linux_dest)"
+  say "Using Python: ${py}"
   say "Installing XDG autostart entry: ${dest}"
   local content
   content="$(render_desktop "$py")"
@@ -220,6 +241,7 @@ install_darwin() {
   dest="$(mac_dest)"
   log="$(mac_log)"
   uid="$(id -u)"
+  say "Using Python: ${py}"
   say "Installing launchd user agent: ${dest}"
   plist="$(render_plist "$py" "$log")"
 

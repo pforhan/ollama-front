@@ -136,14 +136,112 @@ def remote_status_lines(status_url_base, admin_key=None):
     ]
 
 
+class TrayDependencyError(RuntimeError):
+    pass
+
+
+def _tray_dependency_message(problem, detail=None):
+    lines = [
+        "ollama-front tray: missing dependency/setup",
+        "",
+        f"Problem: {problem}",
+    ]
+    if detail:
+        lines.append(f"Detail: {detail}")
+    lines += [
+        "",
+        "Steps to fix (recommended: local venv):",
+        "  1. Create/activate a venv (use --system-site-packages on Linux so GI is visible):",
+        "       python3 -m venv --system-site-packages .venv",
+        "       source .venv/bin/activate",
+        "  2. Install Python packages:",
+        "       python -m pip install pystray pillow",
+    ]
+    if sys.platform.startswith("linux"):
+        lines += [
+            "  3. Install a Linux tray backend (StatusNotifier/AppIndicator).",
+            "     Pop!_OS / COSMIC (Ubuntu-based):",
+            "       sudo apt install python3-gi gir1.2-ayatanaappindicator3-0.1 libayatana-appindicator3-1",
+            "     If ayatana packages are unavailable, try:",
+            "       sudo apt install python3-gi gir1.2-appindicator3-0.1 libappindicator3-1",
+            "  4. Log out/in (or restart the session) after installing desktop packages.",
+        ]
+        step = 5
+    elif sys.platform == "darwin":
+        lines += [
+            "  3. macOS usually needs no extra tray backend.",
+        ]
+        step = 4
+    else:
+        lines += [
+            "  3. Ensure your desktop has a system tray and pystray has a supported backend.",
+        ]
+        step = 4
+    lines += [
+        f"  {step}. Run:",
+        "       source .venv/bin/activate && python tray.py",
+        "     (install-tray.sh will use .venv/bin/python automatically if present)",
+    ]
+    return "\n".join(lines)
+
+
+def _require_tray_deps():
+    missing = []
+    try:
+        import PIL  # noqa: F401
+    except Exception as e:
+        missing.append(("Pillow (PIL)", e))
+    try:
+        import pystray  # noqa: F401
+    except Exception as e:
+        missing.append(("pystray", e))
+
+    if missing:
+        names = ", ".join(name for name, _e in missing)
+        detail = "; ".join(f"{name}: {type(e).__name__}: {e}" for name, e in missing)
+        raise TrayDependencyError(_tray_dependency_message(
+            f"Required Python package(s) not available: {names}",
+            detail=detail,
+        ))
+
+    _check_linux_tray_backend()
+    return __import__("pystray")
+
+
+def _check_linux_tray_backend():
+    if not sys.platform.startswith("linux"):
+        return
+    # AppIndicator/Ayatana is the reliable backend on Wayland (COSMIC, GNOME, etc.).
+    for name in ("AyatanaAppIndicator3", "AppIndicator3"):
+        try:
+            import gi
+            gi.require_version(name, "0.1")
+            __import__("gi.repository." + name, fromlist=[name])
+            return
+        except Exception:
+            continue
+    # No AppIndicator GI backend. On Wayland the Xorg systray backend often fails
+    # with "Failed to dock icon" / no systray manager (common on Pop!_OS COSMIC).
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        raise TrayDependencyError(_tray_dependency_message(
+            "No AppIndicator/StatusNotifier backend found for Wayland.",
+            detail=(
+                "pystray may fall back to the Xorg tray backend and fail on COSMIC/Wayland "
+                "(no systray manager). Install AppIndicator GI packages and ensure your "
+                "Python can import gi (use --system-site-packages for venvs)."
+            ),
+        ))
+
+
 def _make_tray_image():
     """Generate a simple tray icon (no external asset)."""
     try:
         from PIL import Image, ImageDraw
     except Exception as e:
-        raise RuntimeError(
-            "Tray icon requires Pillow (PIL). Install it with: pip install pillow pystray"
-        ) from e
+        raise TrayDependencyError(_tray_dependency_message(
+            "Pillow (PIL) is required to create the tray icon.",
+            detail=f"{type(e).__name__}: {e}",
+        )) from e
     size = 64
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -159,15 +257,7 @@ def run_tray(status_url_base, status_lines_fn, *, interval=5.0, on_quit=None, la
     status_lines_fn() -> list[str] provides the menu status lines.
     on_quit() is called when the user chooses Quit.
     """
-    try:
-        import pystray
-    except Exception as e:
-        raise RuntimeError(
-            "Tray support requires pystray. Install it with: pip install pystray pillow\n"
-            "On Linux you may also need a StatusNotifier/AppIndicator backend (e.g. "
-            "python3-gi and libayatana-appindicator)."
-        ) from e
-
+    pystray = _require_tray_deps()
     image = _make_tray_image()
 
     def open_status(_icon=None, _item=None):
@@ -199,7 +289,13 @@ def run_tray(status_url_base, status_lines_fn, *, interval=5.0, on_quit=None, la
         items.append(pystray.MenuItem("Quit tray", quit_app))
         return items
 
-    icon = pystray.Icon("ollama-front", image, "ollama-front", pystray.Menu(*status_items()))
+    try:
+        icon = pystray.Icon("ollama-front", image, "ollama-front", pystray.Menu(*status_items()))
+    except Exception as e:
+        raise TrayDependencyError(_tray_dependency_message(
+            "Could not initialize the system tray backend.",
+            detail=f"{type(e).__name__}: {e}",
+        )) from e
 
     def refresher():
         while True:
@@ -215,7 +311,15 @@ def run_tray(status_url_base, status_lines_fn, *, interval=5.0, on_quit=None, la
                 break
 
     threading.Thread(target=refresher, name="tray-refresh", daemon=True).start()
-    icon.run()
+    try:
+        icon.run()
+    except StatusEndpointError:
+        raise
+    except Exception as e:
+        raise TrayDependencyError(_tray_dependency_message(
+            "System tray backend failed to start.",
+            detail=f"{type(e).__name__}: {e}",
+        )) from e
 
 
 def main(argv=None):
@@ -224,18 +328,23 @@ def main(argv=None):
     admin_key = ctx["admin_key"]
     interval = ctx["interval"]
     print(f"ollama-front tray connecting to {status_url_base}")
-    # Fail fast with a clear message if the running proxy lacks JSON status.
     try:
+        # Fail fast with clear setup instructions before doing anything else.
+        _require_tray_deps()
+        # Fail fast with a clear message if the running proxy lacks JSON status.
         remote_status_lines(status_url_base, admin_key=admin_key)
+        run_tray(
+            status_url_base,
+            lambda: remote_status_lines(status_url_base, admin_key=admin_key),
+            interval=interval,
+            label=f"Open status page ({status_url_base})",
+        )
+    except TrayDependencyError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     except StatusEndpointError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    run_tray(
-        status_url_base,
-        lambda: remote_status_lines(status_url_base, admin_key=admin_key),
-        interval=interval,
-        label=f"Open status page ({status_url_base})",
-    )
     return 0
 
 
